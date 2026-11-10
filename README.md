@@ -1,5 +1,10 @@
 # LinkDrop contract
 
+**New linkdrops and top-ups are disabled.** Calls to `send` fail with
+`Linkdrop creation and top-ups are disabled`; the runtime refunds attached deposits.
+Existing drops remain claimable. Direct account creation methods are unchanged.
+The workflow below describes legacy drops created before `send` was disabled.
+
 LinkDrop contract allows any user to create a link that their friends can use to claim tokens even if they don't have an account yet.
 
 The way it works:

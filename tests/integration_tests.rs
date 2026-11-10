@@ -651,3 +651,85 @@ async fn test_create_account_with_non_existing_global_contract_account_id() -> R
 
     Ok(())
 }
+
+#[test_log::test(tokio::test)]
+async fn test_send_disabled_refunds_deposits_without_adding_keys() -> Result<()> {
+    let (_sandbox, network, root, _root_signer, sender, sender_signer) = setup_sandbox().await?;
+    let public_key = signer::generate_secret_key()?.public_key();
+    let keys_before = Account(root.clone())
+        .list_keys()
+        .fetch_from(&network)
+        .await?
+        .keys;
+    let storage_before = Tokens::account(root.clone())
+        .near_balance()
+        .fetch_from(&network)
+        .await?
+        .storage_usage;
+    for deposit in [
+        NearToken::from_yoctonear(0),
+        NearToken::from_yoctonear(1),
+        NearToken::from_near(2),
+    ] {
+        let before = Tokens::account(sender.clone())
+            .near_balance()
+            .fetch_from(&network)
+            .await?
+            .total;
+        let result = Contract(root.clone())
+            .call_function("send", json!({"public_key": public_key}))?
+            .transaction()
+            .deposit(deposit)
+            .gas(NearGas::from_tgas(30))
+            .with_signer(sender.clone(), sender_signer.clone())
+            .send_to(&network)
+            .await?;
+        let near_primitives::views::FinalExecutionStatus::Failure(error) = result.status else {
+            panic!("send must reject every deposit");
+        };
+        assert!(format!("{error:?}").contains("Linkdrop creation and top-ups are disabled"));
+        // Deposit and gas refunds can follow the function's failure receipt.
+        let height = near_api::Chain::block_number().fetch_from(&network).await?;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while near_api::Chain::block_number().fetch_from(&network).await? < height + 5 {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Ok::<(), anyhow::Error>(())
+        })
+        .await??;
+        let after = Tokens::account(sender.clone())
+            .near_balance()
+            .fetch_from(&network)
+            .await?
+            .total;
+        assert!(
+            before.saturating_sub(after) < NearToken::from_millinear(10),
+            "Sender must lose only gas fees"
+        );
+        assert_eq!(
+            Account(root.clone())
+                .list_keys()
+                .fetch_from(&network)
+                .await?
+                .keys,
+            keys_before
+        );
+        assert_eq!(
+            Tokens::account(root.clone())
+                .near_balance()
+                .fetch_from(&network)
+                .await?
+                .storage_usage,
+            storage_before
+        );
+        assert!(
+            Contract(root.clone())
+                .call_function("get_key_balance", json!({"key": public_key}))?
+                .read_only::<NearToken>()
+                .fetch_from(&network)
+                .await
+                .is_err()
+        );
+    }
+    Ok(())
+}
