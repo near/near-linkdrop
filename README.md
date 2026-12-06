@@ -31,6 +31,10 @@ The contract also supports advanced account creation through the `create_account
 - Custom access keys (full or limited)
 - Contract deployment (regular or global contracts)
 
+`create_account`, `create_account_and_claim` and `create_account_advanced` accept `ed25519`,
+`secp256k1` and `ml-dsa-65` public keys. Decoding an `ml-dsa-65` key costs about 55 TGas
+per key, so attach enough gas (e.g. 100 TGas for `create_account` with one ML-DSA-65 key).
+
 ### Example Usage
 
 ```javascript

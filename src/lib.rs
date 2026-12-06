@@ -44,7 +44,9 @@ impl LinkDrop {
             .accounts
             .remove(&env::signer_account_pk())
             .expect("Unexpected public key");
-        Promise::new(env::current_account_id()).delete_key(env::signer_account_pk());
+        Promise::new(env::current_account_id())
+            .delete_key(env::signer_account_pk())
+            .detach();
         Promise::new(account_id).transfer(amount)
     }
 
@@ -170,7 +172,7 @@ impl LinkDrop {
         // If there's a global contract hash, use the existing global contract
         if let Some(code_hash) = options.use_global_contract_hash {
             let crypto_hash: CryptoHash = code_hash.into();
-            promise = promise.use_global_contract(crypto_hash.to_vec());
+            promise = promise.use_global_contract(crypto_hash);
         };
 
         // If there's a global contract account ID, use the existing global contract by account ID
@@ -196,7 +198,9 @@ impl LinkDrop {
         let creation_succeeded = is_promise_success();
         if !creation_succeeded {
             // In case of failure, send funds back.
-            Promise::new(predecessor_account_id).transfer(amount);
+            Promise::new(predecessor_account_id)
+                .transfer(amount)
+                .detach();
         }
         creation_succeeded
     }
@@ -206,7 +210,9 @@ impl LinkDrop {
     pub fn on_account_created_and_claimed(&mut self, amount: NearToken) -> bool {
         let creation_succeeded = is_promise_success();
         if creation_succeeded {
-            Promise::new(env::current_account_id()).delete_key(env::signer_account_pk());
+            Promise::new(env::current_account_id())
+                .delete_key(env::signer_account_pk())
+                .detach();
         } else {
             // In case of failure, put the amount back.
             self.accounts.insert(&env::signer_account_pk(), &amount);
@@ -267,7 +273,35 @@ mod tests {
         );
 
         // Create bob's account with the PK
-        contract.create_account(bob(), pk);
+        contract.create_account(bob(), pk).detach();
+    }
+
+    #[test]
+    fn test_create_account_with_ml_dsa_65_key() {
+        let mut contract = LinkDrop::new();
+        let pk_str = near_crypto::SecretKey::from_random(near_crypto::KeyType::MLDSA65)
+            .public_key()
+            .to_string();
+        assert!(pk_str.starts_with("ml-dsa-65:"));
+        let pk: PublicKey = pk_str.parse().unwrap();
+        assert_eq!(pk.curve_type(), near_sdk::CurveType::MLDSA65);
+        // JSON input, as received by the contract methods.
+        let from_json: PublicKey = serde_json::from_value(serde_json::json!(pk_str)).unwrap();
+        assert_eq!(from_json, pk);
+
+        testing_env!(
+            VMContextBuilder::new()
+                .current_account_id(linkdrop())
+                .attached_deposit(NearToken::from_near(1))
+                .context
+                .clone()
+        );
+        contract.create_account(bob(), pk.clone()).detach();
+
+        // ML-DSA-65 keys also work as keys of the drop map.
+        let balance = NearToken::from_near(1);
+        contract.accounts.insert(&pk, &balance);
+        assert_eq!(contract.get_key_balance(pk), balance);
     }
 
     #[test]
@@ -292,7 +326,7 @@ mod tests {
         );
 
         // Attempt to create an invalid account with the PK
-        contract.create_account("XYZ".parse().unwrap(), pk);
+        contract.create_account("XYZ".parse().unwrap(), pk).detach();
     }
 
     #[test]
@@ -383,7 +417,9 @@ mod tests {
             .parse()
             .unwrap();
         // Attempt to create the account and claim
-        contract.create_account_and_claim("XYZ".parse().unwrap(), pk2);
+        contract
+            .create_account_and_claim("XYZ".parse().unwrap(), pk2)
+            .detach();
     }
 
     #[test]
@@ -425,7 +461,7 @@ mod tests {
             .parse()
             .unwrap();
         // Attempt to create the account and claim
-        contract.create_account_and_claim(bob(), pk2);
+        contract.create_account_and_claim(bob(), pk2).detach();
     }
 
     #[test]
@@ -479,7 +515,7 @@ mod tests {
         );
 
         // Create bob's account with the advanced options
-        contract.create_account_advanced(bob(), options);
+        contract.create_account_advanced(bob(), options).detach();
     }
 
     #[test]
@@ -514,7 +550,7 @@ mod tests {
         );
 
         // Create bob's account with the advanced options
-        contract.create_account_advanced(bob(), options);
+        contract.create_account_advanced(bob(), options).detach();
     }
 
     #[test]
@@ -535,17 +571,19 @@ mod tests {
         );
 
         // Create bob's account with the advanced options
-        contract.create_account_advanced(
-            bob(),
-            CreateAccountOptions {
-                full_access_keys: None,
-                limited_access_keys: None,
-                contract_bytes: None,
-                contract_bytes_base64: None,
-                use_global_contract_hash: None,
-                use_global_contract_account_id: None,
-            },
-        );
+        contract
+            .create_account_advanced(
+                bob(),
+                CreateAccountOptions {
+                    full_access_keys: None,
+                    limited_access_keys: None,
+                    contract_bytes: None,
+                    contract_bytes_base64: None,
+                    use_global_contract_hash: None,
+                    use_global_contract_account_id: None,
+                },
+            )
+            .detach();
     }
 
     #[test]
@@ -566,21 +604,23 @@ mod tests {
         );
 
         // Create bob's account with the advanced options
-        contract.create_account_advanced(
-            bob(),
-            CreateAccountOptions {
-                full_access_keys: None,
-                limited_access_keys: None,
-                contract_bytes: Some(include_bytes!("../target/near/linkdrop.wasm").to_vec()),
-                contract_bytes_base64: Some(
-                    include_bytes!("../target/near/linkdrop.wasm")
-                        .to_vec()
-                        .into(),
-                ),
-                use_global_contract_hash: None,
-                use_global_contract_account_id: None,
-            },
-        );
+        contract
+            .create_account_advanced(
+                bob(),
+                CreateAccountOptions {
+                    full_access_keys: None,
+                    limited_access_keys: None,
+                    contract_bytes: Some(include_bytes!("../target/near/linkdrop.wasm").to_vec()),
+                    contract_bytes_base64: Some(
+                        include_bytes!("../target/near/linkdrop.wasm")
+                            .to_vec()
+                            .into(),
+                    ),
+                    use_global_contract_hash: None,
+                    use_global_contract_account_id: None,
+                },
+            )
+            .detach();
     }
 
     #[test]
@@ -614,7 +654,7 @@ mod tests {
         );
 
         // Create bob's account with the advanced options
-        contract.create_account_advanced(bob(), options);
+        contract.create_account_advanced(bob(), options).detach();
     }
 
     #[test]
@@ -645,7 +685,7 @@ mod tests {
         );
 
         // Create bob's account with the advanced options
-        contract.create_account_advanced(bob(), options);
+        contract.create_account_advanced(bob(), options).detach();
     }
 
     #[test]
@@ -666,17 +706,19 @@ mod tests {
         );
 
         // Try to use both global contract options, which should fail
-        contract.create_account_advanced(
-            bob(),
-            CreateAccountOptions {
-                full_access_keys: None,
-                limited_access_keys: None,
-                contract_bytes: None,
-                contract_bytes_base64: None,
-                use_global_contract_hash: Some([1u8; 32].into()),
-                use_global_contract_account_id: Some("near".parse().unwrap()),
-            },
-        );
+        contract
+            .create_account_advanced(
+                bob(),
+                CreateAccountOptions {
+                    full_access_keys: None,
+                    limited_access_keys: None,
+                    contract_bytes: None,
+                    contract_bytes_base64: None,
+                    use_global_contract_hash: Some([1u8; 32].into()),
+                    use_global_contract_account_id: Some("near".parse().unwrap()),
+                },
+            )
+            .detach();
     }
 
     #[test]
@@ -697,16 +739,18 @@ mod tests {
         );
 
         // Try to use both regular contract bytes and global contract, which should fail
-        contract.create_account_advanced(
-            bob(),
-            CreateAccountOptions {
-                full_access_keys: None,
-                limited_access_keys: None,
-                contract_bytes: Some(include_bytes!("../target/near/linkdrop.wasm").to_vec()),
-                contract_bytes_base64: None,
-                use_global_contract_hash: Some([1u8; 32].into()),
-                use_global_contract_account_id: None,
-            },
-        );
+        contract
+            .create_account_advanced(
+                bob(),
+                CreateAccountOptions {
+                    full_access_keys: None,
+                    limited_access_keys: None,
+                    contract_bytes: Some(include_bytes!("../target/near/linkdrop.wasm").to_vec()),
+                    contract_bytes_base64: None,
+                    use_global_contract_hash: Some([1u8; 32].into()),
+                    use_global_contract_account_id: None,
+                },
+            )
+            .detach();
     }
 }
