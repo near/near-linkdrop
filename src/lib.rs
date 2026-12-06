@@ -13,17 +13,8 @@ pub struct LinkDrop {
     pub accounts: near_sdk::collections::UnorderedMap<PublicKey, NearToken>,
 }
 
-/// Access key allowance for linkdrop keys.
-const ACCESS_KEY_ALLOWANCE_AMOUNT: NearToken = NearToken::from_near(1);
-const ACCESS_KEY_ALLOWANCE: Allowance = Allowance::Limited(
-    std::num::NonZeroU128::new(ACCESS_KEY_ALLOWANCE_AMOUNT.as_yoctonear()).unwrap(),
-);
-
 /// Gas attached to the callback from account creation.
 pub const ON_CREATE_ACCOUNT_CALLBACK_GAS: Gas = Gas::from_tgas(13);
-
-/// Methods callable by the function call access key
-const ACCESS_KEY_METHOD_NAMES: &str = "claim,create_account_and_claim";
 
 #[near]
 impl LinkDrop {
@@ -36,45 +27,33 @@ impl LinkDrop {
         }
     }
 
-    /// Allows given public key to claim sent balance.
+    /// New linkdrops and top-ups are disabled. Failed calls refund attached deposits.
     #[payable]
-    pub fn send(&mut self, public_key: PublicKey) -> Promise {
-        assert!(
-            env::attached_deposit() > NearToken::from_near(0),
-            "Attached deposit must be at least 1 yoctoNEAR"
-        );
-        let value = self
-            .accounts
-            .get(&public_key)
-            .unwrap_or(NearToken::from_near(0));
-        self.accounts
-            .insert(&public_key, &value.saturating_add(env::attached_deposit()));
-        Promise::new(env::current_account_id()).add_access_key_allowance(
-            public_key,
-            ACCESS_KEY_ALLOWANCE,
-            env::current_account_id(),
-            ACCESS_KEY_METHOD_NAMES.to_string(),
-        )
+    #[handle_result]
+    pub fn send(&mut self) -> Result<(), &'static str> {
+        Err("Linkdrop creation and top-ups are disabled")
     }
 
     /// Claim tokens for specific account that are attached to the public key this tx is signed with.
     ///
     /// It can be only called using the access key on the contract account itself (#[private]).
-    /// Use `send` function to register the key to claim.
+    /// Existing drops remain claimable; new registrations through `send` are disabled.
     #[private]
     pub fn claim(&mut self, account_id: AccountId) -> Promise {
         let amount = self
             .accounts
             .remove(&env::signer_account_pk())
             .expect("Unexpected public key");
-        Promise::new(env::current_account_id()).delete_key(env::signer_account_pk());
+        Promise::new(env::current_account_id())
+            .delete_key(env::signer_account_pk())
+            .detach();
         Promise::new(account_id).transfer(amount)
     }
 
     /// Create new account and and claim tokens to it.
     ///
     /// It can be only called using the access key on the contract account itself (#[private]).
-    /// Use `send` function to register the key to claim.
+    /// Existing drops remain claimable; new registrations through `send` are disabled.
     #[private]
     pub fn create_account_and_claim(
         &mut self,
@@ -193,7 +172,7 @@ impl LinkDrop {
         // If there's a global contract hash, use the existing global contract
         if let Some(code_hash) = options.use_global_contract_hash {
             let crypto_hash: CryptoHash = code_hash.into();
-            promise = promise.use_global_contract(crypto_hash.to_vec());
+            promise = promise.use_global_contract(crypto_hash);
         };
 
         // If there's a global contract account ID, use the existing global contract by account ID
@@ -219,7 +198,9 @@ impl LinkDrop {
         let creation_succeeded = is_promise_success();
         if !creation_succeeded {
             // In case of failure, send funds back.
-            Promise::new(predecessor_account_id).transfer(amount);
+            Promise::new(predecessor_account_id)
+                .transfer(amount)
+                .detach();
         }
         creation_succeeded
     }
@@ -229,7 +210,9 @@ impl LinkDrop {
     pub fn on_account_created_and_claimed(&mut self, amount: NearToken) -> bool {
         let creation_succeeded = is_promise_success();
         if creation_succeeded {
-            Promise::new(env::current_account_id()).delete_key(env::signer_account_pk());
+            Promise::new(env::current_account_id())
+                .delete_key(env::signer_account_pk())
+                .detach();
         } else {
             // In case of failure, put the amount back.
             self.accounts.insert(&env::signer_account_pk(), &amount);
@@ -259,7 +242,7 @@ mod tests {
     use near_sdk::test_utils::VMContextBuilder;
     use near_sdk::testing_env;
 
-    use super::*;
+    use crate::*;
 
     fn linkdrop() -> AccountId {
         "linkdrop".parse().unwrap()
@@ -290,7 +273,35 @@ mod tests {
         );
 
         // Create bob's account with the PK
-        contract.create_account(bob(), pk);
+        contract.create_account(bob(), pk).detach();
+    }
+
+    #[test]
+    fn test_create_account_with_ml_dsa_65_key() {
+        let mut contract = LinkDrop::new();
+        let pk_str = near_crypto::SecretKey::from_random(near_crypto::KeyType::MLDSA65)
+            .public_key()
+            .to_string();
+        assert!(pk_str.starts_with("ml-dsa-65:"));
+        let pk: PublicKey = pk_str.parse().unwrap();
+        assert_eq!(pk.curve_type(), near_sdk::CurveType::MLDSA65);
+        // JSON input, as received by the contract methods.
+        let from_json: PublicKey = serde_json::from_value(serde_json::json!(pk_str)).unwrap();
+        assert_eq!(from_json, pk);
+
+        testing_env!(
+            VMContextBuilder::new()
+                .current_account_id(linkdrop())
+                .attached_deposit(NearToken::from_near(1))
+                .context
+                .clone()
+        );
+        contract.create_account(bob(), pk.clone()).detach();
+
+        // ML-DSA-65 keys also work as keys of the drop map.
+        let balance = NearToken::from_near(1);
+        contract.accounts.insert(&pk, &balance);
+        assert_eq!(contract.get_key_balance(pk), balance);
     }
 
     #[test]
@@ -315,7 +326,7 @@ mod tests {
         );
 
         // Attempt to create an invalid account with the PK
-        contract.create_account("XYZ".parse().unwrap(), pk);
+        contract.create_account("XYZ".parse().unwrap(), pk).detach();
     }
 
     #[test]
@@ -347,8 +358,8 @@ mod tests {
         let pk: PublicKey = "qSq3LoufLvTCTNGC3LJePMDGrok8dHMQ5A1YD9psbiz"
             .parse()
             .unwrap();
-        // Default the deposit to be 100 times the access key allowance
-        let deposit = ACCESS_KEY_ALLOWANCE_AMOUNT.saturating_mul(100);
+        // Seed an existing drop created before send was disabled.
+        let deposit = NearToken::from_near(100);
 
         // Initialize the mocked blockchain
         testing_env!(
@@ -359,8 +370,8 @@ mod tests {
                 .clone()
         );
 
-        // Create the linkdrop
-        contract.send(pk.clone());
+        // Seed a legacy drop.
+        contract.accounts.insert(&pk, &deposit);
 
         // try getting the balance of the key
         assert_eq!(contract.get_key_balance(pk), deposit);
@@ -375,8 +386,8 @@ mod tests {
         let pk: PublicKey = "qSq3LoufLvTCTNGC3LJePMDGrok8dHMQ5A1YD9psbiz"
             .parse()
             .unwrap();
-        // Default the deposit to be 100 times the access key allowance
-        let deposit = ACCESS_KEY_ALLOWANCE_AMOUNT.saturating_mul(100);
+        // Seed an existing drop created before send was disabled.
+        let deposit = NearToken::from_near(100);
 
         // Initialize the mocked blockchain
         testing_env!(
@@ -387,8 +398,8 @@ mod tests {
                 .clone()
         );
 
-        // Create the linkdrop
-        contract.send(pk.clone());
+        // Seed a legacy drop.
+        contract.accounts.insert(&pk, &deposit);
 
         // Now, send new transaction to linkdrop contract and reinitialize the mocked blockchain with new params
         testing_env!(
@@ -406,7 +417,9 @@ mod tests {
             .parse()
             .unwrap();
         // Attempt to create the account and claim
-        contract.create_account_and_claim("XYZ".parse().unwrap(), pk2);
+        contract
+            .create_account_and_claim("XYZ".parse().unwrap(), pk2)
+            .detach();
     }
 
     #[test]
@@ -417,8 +430,8 @@ mod tests {
         let pk: PublicKey = "qSq3LoufLvTCTNGC3LJePMDGrok8dHMQ5A1YD9psbiz"
             .parse()
             .unwrap();
-        // Default the deposit to be 100 times the access key allowance
-        let deposit = ACCESS_KEY_ALLOWANCE_AMOUNT.saturating_mul(100);
+        // Seed an existing drop created before send was disabled.
+        let deposit = NearToken::from_near(100);
 
         // Initialize the mocked blockchain
         testing_env!(
@@ -429,8 +442,8 @@ mod tests {
                 .clone()
         );
 
-        // Create the linkdrop
-        contract.send(pk.clone());
+        // Seed a legacy drop.
+        contract.accounts.insert(&pk, &deposit);
 
         // Now, send new transaction to linkdrop contract and reinitialize the mocked blockchain with new params
         testing_env!(
@@ -448,51 +461,22 @@ mod tests {
             .parse()
             .unwrap();
         // Attempt to create the account and claim
-        contract.create_account_and_claim(bob(), pk2);
+        contract.create_account_and_claim(bob(), pk2).detach();
     }
 
     #[test]
-    fn test_send_two_times() {
-        // Create a new instance of the linkdrop contract
+    fn test_send_disabled_preserves_existing_drop() {
         let mut contract = LinkDrop::new();
-        // Create the public key to be used in the test
         let pk: PublicKey = "qSq3LoufLvTCTNGC3LJePMDGrok8dHMQ5A1YD9psbiz"
             .parse()
             .unwrap();
-        // Default the deposit to be 100 times the access key allowance
-        let deposit = ACCESS_KEY_ALLOWANCE_AMOUNT.saturating_mul(100);
-
-        // Initialize the mocked blockchain
-        testing_env!(
-            VMContextBuilder::new()
-                .current_account_id(linkdrop())
-                .attached_deposit(deposit)
-                .context
-                .clone()
-        );
-
-        // Create the linkdrop
-        contract.send(pk.clone());
-        assert_eq!(contract.get_key_balance(pk.clone()), deposit);
-
-        // Re-initialize the mocked blockchain with new params
-        testing_env!(
-            VMContextBuilder::new()
-                .current_account_id(linkdrop())
-                .account_balance(deposit)
-                .attached_deposit(deposit.saturating_add(NearToken::from_yoctonear(1)))
-                .context
-                .clone()
-        );
-
-        // Attempt to recreate the same linkdrop twice
-        contract.send(pk.clone());
+        let balance = NearToken::from_near(1);
+        contract.accounts.insert(&pk, &balance);
         assert_eq!(
-            contract.accounts.get(&pk).unwrap(),
-            deposit
-                .saturating_add(deposit)
-                .saturating_add(NearToken::from_yoctonear(1))
+            contract.send(),
+            Err("Linkdrop creation and top-ups are disabled")
         );
+        assert_eq!(contract.get_key_balance(pk), balance);
     }
 
     #[test]
@@ -515,7 +499,9 @@ mod tests {
                 receiver_id: linkdrop(),
                 method_names: "send".to_string(),
             }]),
-            contract_bytes: Some(include_bytes!("../target/near/linkdrop.wasm").to_vec()),
+            contract_bytes: Some(
+                include_bytes!("../__tests__/ext-wasm/nft-tutorial.wasm").to_vec(),
+            ),
             contract_bytes_base64: None,
             use_global_contract_hash: None,
             use_global_contract_account_id: None,
@@ -531,7 +517,7 @@ mod tests {
         );
 
         // Create bob's account with the advanced options
-        contract.create_account_advanced(bob(), options);
+        contract.create_account_advanced(bob(), options).detach();
     }
 
     #[test]
@@ -548,7 +534,7 @@ mod tests {
             limited_access_keys: None,
             contract_bytes: None,
             contract_bytes_base64: Some(
-                include_bytes!("../target/near/linkdrop.wasm")
+                include_bytes!("../__tests__/ext-wasm/nft-tutorial.wasm")
                     .to_vec()
                     .into(),
             ),
@@ -566,7 +552,7 @@ mod tests {
         );
 
         // Create bob's account with the advanced options
-        contract.create_account_advanced(bob(), options);
+        contract.create_account_advanced(bob(), options).detach();
     }
 
     #[test]
@@ -587,17 +573,19 @@ mod tests {
         );
 
         // Create bob's account with the advanced options
-        contract.create_account_advanced(
-            bob(),
-            CreateAccountOptions {
-                full_access_keys: None,
-                limited_access_keys: None,
-                contract_bytes: None,
-                contract_bytes_base64: None,
-                use_global_contract_hash: None,
-                use_global_contract_account_id: None,
-            },
-        );
+        contract
+            .create_account_advanced(
+                bob(),
+                CreateAccountOptions {
+                    full_access_keys: None,
+                    limited_access_keys: None,
+                    contract_bytes: None,
+                    contract_bytes_base64: None,
+                    use_global_contract_hash: None,
+                    use_global_contract_account_id: None,
+                },
+            )
+            .detach();
     }
 
     #[test]
@@ -618,21 +606,25 @@ mod tests {
         );
 
         // Create bob's account with the advanced options
-        contract.create_account_advanced(
-            bob(),
-            CreateAccountOptions {
-                full_access_keys: None,
-                limited_access_keys: None,
-                contract_bytes: Some(include_bytes!("../target/near/linkdrop.wasm").to_vec()),
-                contract_bytes_base64: Some(
-                    include_bytes!("../target/near/linkdrop.wasm")
-                        .to_vec()
-                        .into(),
-                ),
-                use_global_contract_hash: None,
-                use_global_contract_account_id: None,
-            },
-        );
+        contract
+            .create_account_advanced(
+                bob(),
+                CreateAccountOptions {
+                    full_access_keys: None,
+                    limited_access_keys: None,
+                    contract_bytes: Some(
+                        include_bytes!("../__tests__/ext-wasm/nft-tutorial.wasm").to_vec(),
+                    ),
+                    contract_bytes_base64: Some(
+                        include_bytes!("../__tests__/ext-wasm/nft-tutorial.wasm")
+                            .to_vec()
+                            .into(),
+                    ),
+                    use_global_contract_hash: None,
+                    use_global_contract_account_id: None,
+                },
+            )
+            .detach();
     }
 
     #[test]
@@ -666,7 +658,7 @@ mod tests {
         );
 
         // Create bob's account with the advanced options
-        contract.create_account_advanced(bob(), options);
+        contract.create_account_advanced(bob(), options).detach();
     }
 
     #[test]
@@ -697,7 +689,7 @@ mod tests {
         );
 
         // Create bob's account with the advanced options
-        contract.create_account_advanced(bob(), options);
+        contract.create_account_advanced(bob(), options).detach();
     }
 
     #[test]
@@ -718,17 +710,19 @@ mod tests {
         );
 
         // Try to use both global contract options, which should fail
-        contract.create_account_advanced(
-            bob(),
-            CreateAccountOptions {
-                full_access_keys: None,
-                limited_access_keys: None,
-                contract_bytes: None,
-                contract_bytes_base64: None,
-                use_global_contract_hash: Some([1u8; 32].into()),
-                use_global_contract_account_id: Some("near".parse().unwrap()),
-            },
-        );
+        contract
+            .create_account_advanced(
+                bob(),
+                CreateAccountOptions {
+                    full_access_keys: None,
+                    limited_access_keys: None,
+                    contract_bytes: None,
+                    contract_bytes_base64: None,
+                    use_global_contract_hash: Some([1u8; 32].into()),
+                    use_global_contract_account_id: Some("near".parse().unwrap()),
+                },
+            )
+            .detach();
     }
 
     #[test]
@@ -749,16 +743,20 @@ mod tests {
         );
 
         // Try to use both regular contract bytes and global contract, which should fail
-        contract.create_account_advanced(
-            bob(),
-            CreateAccountOptions {
-                full_access_keys: None,
-                limited_access_keys: None,
-                contract_bytes: Some(include_bytes!("../target/near/linkdrop.wasm").to_vec()),
-                contract_bytes_base64: None,
-                use_global_contract_hash: Some([1u8; 32].into()),
-                use_global_contract_account_id: None,
-            },
-        );
+        contract
+            .create_account_advanced(
+                bob(),
+                CreateAccountOptions {
+                    full_access_keys: None,
+                    limited_access_keys: None,
+                    contract_bytes: Some(
+                        include_bytes!("../__tests__/ext-wasm/nft-tutorial.wasm").to_vec(),
+                    ),
+                    contract_bytes_base64: None,
+                    use_global_contract_hash: Some([1u8; 32].into()),
+                    use_global_contract_account_id: None,
+                },
+            )
+            .detach();
     }
 }

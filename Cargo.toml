@@ -10,12 +10,12 @@ repository = "https://github.com/near/near-linkdrop"
 crate-type = ["cdylib"]
 
 [dependencies]
-near-sdk = { version = "5.17.0", features = ["legacy", "global-contracts"] }
+near-sdk = { version = "5.31.0", features = ["legacy", "global-contracts"] }
 
 [dev-dependencies]
-near-sdk = { version = "5.14", features = ["unit-testing"] }
-near-sandbox = "0.2.0"
-near-api = { version = "0.6.1", default-features = false }
+near-sdk = { version = "5.31.0", features = ["unit-testing"] }
+near-sandbox = "0.4.2"
+near-api = { version = "0.8.7", default-features = false }
 test-log = {version = "0.2", default-features = false, features = ["trace"]}
 tokio = { version = "1.12.0", features = ["full"] }
 serde_json = "1"
@@ -25,6 +25,10 @@ bs58 = "0.5"
 ed25519-dalek = "2"
 rand = "0.8"
 sha2 = "0.10"
+near-crypto = "0.38.1"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+base64 = "0.22"
+cargo-near-build = "0.11.5"
 
 [profile.release]
 codegen-units = 1
@@ -40,9 +44,9 @@ overflow-checks = true
 # in https://github.com/near/NEPs/blob/master/neps/nep-0330.md
 [package.metadata.near.reproducible_build]
 # docker image, descriptor of build environment
-image = "sourcescan/cargo-near:0.16.0-rust-1.86.0"
+image = "sourcescan/cargo-near:0.23.0-rust-1.100.0"
 # tag after colon above serves only descriptive purpose; image is identified by digest
-image_digest = "sha256:3220302ebb7036c1942e772810f21edd9381edf9a339983da43487c77fbad488"
+image_digest = "sha256:265b662a03642196c8a1b97cb8e1bff9156488b584a9e040e9ef1f264e1049f1"
 # list of environment variables names, whose values, if set, will be used as external build parameters
 # in a reproducible manner
 # supported by `sourcescan/cargo-near:0.10.1-rust-1.82.0` image or later images

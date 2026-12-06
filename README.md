@@ -1,5 +1,10 @@
 # LinkDrop contract
 
+**New linkdrops and top-ups are disabled.** Calls to `send` fail with
+`Linkdrop creation and top-ups are disabled`; the runtime refunds attached deposits.
+Existing drops remain claimable. Direct account creation methods are unchanged.
+The workflow below describes legacy drops created before `send` was disabled.
+
 LinkDrop contract allows any user to create a link that their friends can use to claim tokens even if they don't have an account yet.
 
 The way it works:
@@ -25,6 +30,10 @@ The contract also supports advanced account creation through the `create_account
 
 - Custom access keys (full or limited)
 - Contract deployment (regular or global contracts)
+
+`create_account`, `create_account_and_claim` and `create_account_advanced` accept `ed25519`,
+`secp256k1` and `ml-dsa-65` public keys. Decoding an `ml-dsa-65` key costs about 55 TGas
+per key, so attach enough gas (e.g. 100 TGas for `create_account` with one ML-DSA-65 key).
 
 ### Example Usage
 
