@@ -1,5 +1,6 @@
-# This workflow builds the NEAR smart contract and runs both unit and integration tests using Rust
-# The tests use near-sandbox and near-api for comprehensive testing
+# This workflow runs both unit and integration tests using Rust.
+# The integration tests build the contract from source with cargo-near (via cargo-near-build)
+# and use near-sandbox and near-api for comprehensive testing.
 
 name: Test
 
@@ -32,14 +33,6 @@ jobs:
         cargo fmt --all -- --check
         echo "✅ Code formatting check passed!"
     
-    - name: Build contract
-      run: |
-        # Run the build script to create the WASM
-        ./build.sh
-        echo "✅ Contract built successfully!"
-        echo "WASM checksum: $(sha256sum target/near/linkdrop.wasm)"
-        echo "ABI checksum: $(sha256sum target/near/linkdrop_abi.json)"
-    
     - name: Run clippy lints
       run: |
         echo "📋 Running clippy lints..."
@@ -53,7 +46,7 @@ jobs:
         cargo test --verbose
         echo "✅ All tests passed!"
     
-    - name: Upload WASM artifacts
+    - name: Upload WASM artifacts (built by the integration tests)
       uses: actions/upload-artifact@v4
       with:
         name: linkdrop-contract

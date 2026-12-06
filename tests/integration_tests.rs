@@ -8,10 +8,19 @@ use near_sandbox::{GenesisAccount, Sandbox};
 use serde_json::json;
 use std::sync::Arc;
 
-const LINKDROP_WASM: &[u8] = include_bytes!("../target/near/linkdrop.wasm");
 const NFT_TUTORIAL_WASM: &[u8] = include_bytes!("../__tests__/ext-wasm/nft-tutorial.wasm");
 /// Mainnet account whose linkdrop contract state must stay compatible with this code.
 const MAINNET_LINKDROP_ACCOUNT: &str = "near";
+
+/// Builds the contract from the current sources with `cargo near` once per test run.
+fn linkdrop_wasm() -> &'static [u8] {
+    static WASM: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    WASM.get_or_init(|| {
+        let path = cargo_near_build::build_with_cli(Default::default())
+            .expect("failed to build the linkdrop contract with cargo-near");
+        std::fs::read(&path).expect("failed to read the built linkdrop contract")
+    })
+}
 
 async fn setup_sandbox() -> Result<(
     Sandbox,
@@ -36,7 +45,7 @@ async fn setup_sandbox() -> Result<(
 
     // Deploy linkdrop contract to root account with init call
     Contract::deploy(root_id.clone())
-        .use_code(LINKDROP_WASM.to_vec())
+        .use_code(linkdrop_wasm().to_vec())
         .with_init_call("new", json!({}))?
         .with_signer(root_signer.clone())
         .send_to(&network_config)
@@ -1019,7 +1028,7 @@ async fn test_state_compatibility_with_mainnet_contract() -> Result<()> {
 
     // Upgrade to the new code without a migration.
     Contract::deploy(linkdrop_id.clone())
-        .use_code(LINKDROP_WASM.to_vec())
+        .use_code(linkdrop_wasm().to_vec())
         .without_init_call()
         .with_signer(linkdrop_signer.clone())
         .send_to(&network)
