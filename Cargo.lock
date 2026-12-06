@@ -1769,6 +1769,7 @@ name = "linkdrop"
 version = "0.1.1"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "borsh",
  "bs58 0.5.1",
  "ed25519-dalek",

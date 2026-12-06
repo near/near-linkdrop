@@ -27,6 +27,7 @@ rand = "0.8"
 sha2 = "0.10"
 near-crypto = "0.38.1"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
+base64 = "0.22"
 
 [profile.release]
 codegen-units = 1

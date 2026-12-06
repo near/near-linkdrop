@@ -10,10 +10,8 @@ use std::sync::Arc;
 
 const LINKDROP_WASM: &[u8] = include_bytes!("../target/near/linkdrop.wasm");
 const NFT_TUTORIAL_WASM: &[u8] = include_bytes!("../__tests__/ext-wasm/nft-tutorial.wasm");
-/// Code deployed to the `near` account on mainnet (code hash
-/// `HiyC5tB1gBDpgR4x1guEp1orBde5PXqUYGoWaZfX3JGX`, built from commit 9a6bb31 with near-sdk 5.17.1),
-/// fetched with `view_code` at block 227800786.
-const MAINNET_LINKDROP_WASM: &[u8] = include_bytes!("../__tests__/ext-wasm/linkdrop-mainnet.wasm");
+/// Mainnet account whose linkdrop contract state must stay compatible with this code.
+const MAINNET_LINKDROP_ACCOUNT: &str = "near";
 
 async fn setup_sandbox() -> Result<(
     Sandbox,
@@ -896,6 +894,35 @@ async fn test_create_account_with_ml_dsa_65_keys() -> Result<()> {
     Ok(())
 }
 
+/// Fetches the contract code currently deployed to `account_id` on mainnet.
+async fn fetch_mainnet_code(account_id: &str) -> Result<Vec<u8>> {
+    use base64::Engine;
+    let response: serde_json::Value = reqwest::Client::new()
+        .post(NetworkConfig::mainnet().rpc_endpoints[0].url.clone())
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": "0",
+            "method": "query",
+            "params": {
+                "request_type": "view_code",
+                "finality": "final",
+                "account_id": account_id,
+            },
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let code_base64 = response["result"]["code_base64"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("unexpected view_code response: {response}"))?;
+    eprintln!(
+        "Fetched mainnet code of {account_id} (hash {}, block {})",
+        response["result"]["hash"], response["result"]["block_height"],
+    );
+    Ok(base64::engine::general_purpose::STANDARD.decode(code_base64)?)
+}
+
 async fn key_balance(
     network: &NetworkConfig,
     contract_id: &AccountId,
@@ -909,14 +936,16 @@ async fn key_balance(
         .data)
 }
 
-/// Fills the mainnet linkdrop contract with drops, upgrades it in place to the new code without a
-/// migration, and checks that the existing state is still readable and claimable.
+/// Fills the linkdrop contract currently deployed on mainnet with drops, upgrades it in place to
+/// the new code without a migration, and checks that the existing state is still readable and
+/// claimable.
 #[test_log::test(tokio::test)]
 async fn test_state_compatibility_with_mainnet_contract() -> Result<()> {
     let (_sandbox, network, root_id, root_signer, creator_id, creator_signer) =
         setup_sandbox().await?;
 
     // Clone the mainnet contract into a fresh account.
+    let mainnet_code = fetch_mainnet_code(MAINNET_LINKDROP_ACCOUNT).await?;
     let linkdrop_id: AccountId = format!("linkdrop.{}", root_id).parse()?;
     let linkdrop_key = signer::generate_secret_key()?;
     Account::create_account(linkdrop_id.clone())
@@ -928,7 +957,7 @@ async fn test_state_compatibility_with_mainnet_contract() -> Result<()> {
         .assert_success();
     let linkdrop_signer = Signer::from_secret_key(linkdrop_key)?;
     Contract::deploy(linkdrop_id.clone())
-        .use_code(MAINNET_LINKDROP_WASM.to_vec())
+        .use_code(mainnet_code)
         .with_init_call("new", json!({}))?
         .with_signer(linkdrop_signer.clone())
         .send_to(&network)
